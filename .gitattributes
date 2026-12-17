@@ -1,0 +1,2 @@
+# Gli script vanno eseguiti da bash (anche in WSL): sempre con fine riga LF.
+*.sh text eol=lf

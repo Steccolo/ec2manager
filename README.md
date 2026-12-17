@@ -53,11 +53,50 @@ Ogni chiamata ad AWS ha un timeout di 30 secondi.
 
 Per i profili SSO esegui prima `aws sso login --profile <nome>`.
 
+### Temi
+
+Dal menu **Tema** scegli uno dei 7 temi: Light migliorato (predefinito), Light, AWS Console,
+Solarized Light, Dark Slate, Nord, Solarized Dark. La scelta viene ricordata al riavvio.
+I colori vengono dai mockup Penpot del progetto e sono definiti in `themes.go`.
+
 ### Windows: "Windows ha protetto il PC"
 
 L'eseguibile non è firmato, quindi SmartScreen può bloccarlo se è stato scaricato o copiato da
 un altro computer. Clicca **Ulteriori informazioni → Esegui comunque**, oppure prima di avviarlo:
 tasto destro sul file → **Proprietà** → spunta **Sblocca** → OK.
+
+### Windows con Smart App Control attivo
+
+Smart App Control blocca ogni eseguibile non firmato, senza un "Esegui comunque": l'`.exe` non
+parte, e su quel PC non si può nemmeno compilare (il linker di Go viene bloccato). Per non
+disattivarlo, esegui la versione Linux dentro WSL: WSLg ne mostra la finestra su Windows come
+una normale applicazione, e Smart App Control non controlla gli eseguibili Linux.
+
+1. Installa WSL (una sola volta) da PowerShell **come amministratore**, poi riavvia:
+
+   ```
+   wsl --install
+   ```
+
+   Al primo avvio di Ubuntu scegli nome utente e password.
+2. Apri **Ubuntu** dal menu Start e lancia lo script di installazione dal repository:
+
+   ```
+   cd /mnt/d/Git/ec2manager
+   ./wsl/install.sh
+   ```
+
+   Lo script installa compilatore e librerie, Go se serve, compila EC2 Manager, lo installa in
+   `/usr/local/bin` e collega `~/.aws` alla cartella `.aws` di Windows, così profili e
+   credenziali sono gli stessi.
+3. Avvia **EC2 Manager** dal menu Start di Windows (la voce la crea WSLg, di solito con
+   "(Ubuntu)" nel nome), oppure da PowerShell con `wsl -e ec2manager`.
+
+Per aggiornare dopo un `git pull`, rilancia `./wsl/install.sh`.
+
+L'alternativa senza WSL è firmare l'`.exe` con un certificato di firma del codice riconosciuto
+da Microsoft (per esempio Azure Artifact Signing, a pagamento): un certificato autofirmato non
+basta.
 
 ---
 

@@ -1,0 +1,68 @@
+# Verifica e compila EC2 Manager a ogni push e pull request.
+# Con un tag "v*" (es. v0.1.0) pubblica anche una release con gli eseguibili.
+
+name: Build
+
+on:
+  push:
+    branches: [main, dev]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # serve per creare la release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Fyne usa OpenGL via CGO: librerie X11/GL per Linux, MinGW per Windows.
+      - name: Dipendenze di sistema
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            gcc pkg-config libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev \
+            gcc-mingw-w64-x86-64
+
+      - name: Vet e test
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go vet ./...
+          go test -v ./...
+
+      - name: Build Windows
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "1"
+          CC: x86_64-w64-mingw32-gcc
+        run: go build -trimpath -ldflags="-s -w -H windowsgui" -o dist/ec2manager-windows-amd64.exe .
+
+      - name: Build Linux
+        env:
+          CGO_ENABLED: "1"
+        run: go build -trimpath -ldflags="-s -w" -o dist/ec2manager-linux-amd64 .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ec2manager
+          path: dist/
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "EC2 Manager $GITHUB_REF_NAME" \
+            --generate-notes

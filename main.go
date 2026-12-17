@@ -6,18 +6,21 @@ package main
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
-	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
+
+const prefTheme = "theme" // chiave delle preferenze per il tema scelto
 
 const (
 	apiTimeout   = 30 * time.Second // timeout di ogni chiamata AWS
@@ -53,8 +56,13 @@ var columns = []struct {
 	Title string
 	Width float32
 }{
-	{"Nome", 200}, {"ID", 170}, {"Tipo", 100}, {"Stato", 120},
-	{"IP pubblico", 120}, {"IP privato", 120}, {"Avviata", 130},
+	{"Nome", 190}, {"ID", 200}, {"Tipo", 100}, {"Stato", 120},
+	{"IP pubblico", 140}, {"IP privato", 130}, {"Avviata", 140},
+}
+
+// maxChars stima quanti caratteri entrano nella colonna.
+func maxChars(col int) int {
+	return int((columns[col].Width - 2*cellPadX) / 7.5)
 }
 
 func cellText(inst *Instance, col int) string {
@@ -77,19 +85,6 @@ func cellText(inst *Instance, col int) string {
 	return ""
 }
 
-func stateImportance(state string) widget.Importance {
-	switch types.InstanceStateName(state) {
-	case types.InstanceStateNameRunning:
-		return widget.SuccessImportance
-	case types.InstanceStateNamePending, types.InstanceStateNameStopping,
-		types.InstanceStateNameShuttingDown:
-		return widget.WarningImportance
-	case types.InstanceStateNameStopped, types.InstanceStateNameTerminated:
-		return widget.LowImportance
-	}
-	return widget.MediumImportance
-}
-
 // ------------------------------------------------------------------ main
 
 func main() {
@@ -108,6 +103,8 @@ func main() {
 	}
 
 	a := app.NewWithID("io.github.steccolo.ec2manager")
+	pal := themeByName(a.Preferences().StringWithFallback(prefTheme, defaultThemeName))
+	a.Settings().SetTheme(newAppTheme(pal))
 	w := a.NewWindow("EC2 Manager")
 
 	// Stato condiviso: va letto e scritto SOLO sul thread della UI
@@ -130,6 +127,16 @@ func main() {
 		btnStop    *widget.Button
 		btnReboot  *widget.Button
 	)
+
+	// Etichette disegnate col colore "Label" del tema.
+	var labels []*canvas.Text
+	newLabel := func(s string) *canvas.Text {
+		t := canvas.NewText(s, pal.Label)
+		t.TextStyle = fyne.TextStyle{Bold: true}
+		t.TextSize = 13
+		labels = append(labels, t)
+		return t
+	}
 
 	status := widget.NewLabel("Seleziona profilo e regione, poi clicca Aggiorna.")
 	status.Truncation = fyne.TextTruncateEllipsis
@@ -316,37 +323,67 @@ func main() {
 	btnStop = widget.NewButtonWithIcon("Ferma", theme.MediaStopIcon(), func() { doAction(actStop) })
 	btnReboot = widget.NewButtonWithIcon("Riavvia", theme.MediaReplayIcon(), func() { doAction(actReboot) })
 
+	cellOf := func(o fyne.CanvasObject) *tableCell {
+		return o.(*fyne.Container).Layout.(*tableCell)
+	}
 	table = widget.NewTableWithHeaders(
 		func() (int, int) { return len(items), len(columns) },
-		func() fyne.CanvasObject {
-			l := widget.NewLabel("")
-			l.Truncation = fyne.TextTruncateEllipsis
-			return l
-		},
+		func() fyne.CanvasObject { return newTableCell(rowHeight).obj },
 		func(id widget.TableCellID, o fyne.CanvasObject) {
-			l := o.(*widget.Label)
+			c := cellOf(o)
 			if id.Row >= len(items) {
-				l.SetText("")
+				c.set("", pal.Row, pal.Text, fyne.TextStyle{}, 13, nil, nil)
 				return
 			}
 			inst := &items[id.Row]
-			l.Importance = widget.MediumImportance
-			if id.Col == 3 {
-				l.Importance = stateImportance(inst.State)
+
+			// Tutta la riga selezionata è evidenziata, con la barra nella prima colonna.
+			selected := inst.ID == selectedID
+			bg := pal.Row
+			if id.Row%2 == 1 {
+				bg = pal.RowAlt
 			}
-			// Evidenzia tutta la riga selezionata, non solo la cella.
-			l.TextStyle = fyne.TextStyle{Bold: inst.ID == selectedID}
-			l.SetText(cellText(inst, id.Col))
+			var bar color.Color
+			if selected {
+				bg = pal.Selected
+				if id.Col == 0 {
+					bar = pal.SelBar
+				}
+			}
+
+			text := cellText(inst, id.Col)
+			fg := pal.CellText
+			style := fyne.TextStyle{}
+			size := float32(13)
+			var pill color.Color
+			switch id.Col {
+			case 0:
+				fg = pal.Text
+				style.Bold = true
+			case 1, 4, 5:
+				style.Monospace = true
+				size = 12
+			case 3:
+				pillBg, pillFg := pal.pillColors(inst.State)
+				pill, fg = pillBg, pillFg
+				text = inst.State
+				style.Bold = true
+				size = 12
+			}
+			if text == "" || text == "-" {
+				text, fg, pill = "—", pal.DimText, nil
+			}
+			c.set(fit(text, maxChars(id.Col)), bg, fg, style, size, bar, pill)
 		},
 	)
 	table.ShowHeaderColumn = false
-	table.CreateHeader = func() fyne.CanvasObject {
-		return widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	}
+	table.CreateHeader = func() fyne.CanvasObject { return newTableCell(headerHeight).obj }
 	table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
+		title := ""
 		if id.Col >= 0 && id.Col < len(columns) {
-			o.(*widget.Label).SetText(columns[id.Col].Title)
+			title = columns[id.Col].Title
 		}
+		cellOf(o).set(title, pal.HeaderBg, pal.HeaderText, fyne.TextStyle{Bold: true}, 12, nil, nil)
 	}
 	for i, c := range columns {
 		table.SetColumnWidth(i, c.Width)
@@ -360,16 +397,52 @@ func main() {
 	}
 
 	toolbar := container.NewHBox(
-		widget.NewLabel("Profilo:"), profileSel,
-		widget.NewLabel("Regione:"), regionSel,
+		container.NewCenter(newLabel("Profilo")), profileSel,
+		container.NewCenter(newLabel("Regione")), regionSel,
 		btnRefresh,
 		layout.NewSpacer(),
 		btnStart, btnStop, btnReboot,
 	)
 
+	footerBg := canvas.NewRectangle(pal.FooterBg)
+	footer := container.NewStack(footerBg, status)
+
+	// --- temi
+
+	var themeMenu *fyne.Menu
+	themeItems := map[string]*fyne.MenuItem{}
+	applyTheme := func(p *palette) {
+		pal = p
+		a.Settings().SetTheme(newAppTheme(p))
+		a.Preferences().SetString(prefTheme, p.Name)
+		for _, l := range labels {
+			l.Color = p.Label
+			l.Refresh()
+		}
+		footerBg.FillColor = p.FooterBg
+		footerBg.Refresh()
+		for name, it := range themeItems {
+			it.Checked = name == p.Name
+		}
+		themeMenu.Refresh()
+		table.Refresh()
+	}
+	var menuItems []*fyne.MenuItem
+	for i, p := range themes {
+		if i > 0 && p.Dark != themes[i-1].Dark {
+			menuItems = append(menuItems, fyne.NewMenuItemSeparator()) // chiari | scuri
+		}
+		it := fyne.NewMenuItem(p.Name, func() { applyTheme(p) })
+		it.Checked = p == pal
+		themeItems[p.Name] = it
+		menuItems = append(menuItems, it)
+	}
+	themeMenu = fyne.NewMenu("Tema", menuItems...)
+	w.SetMainMenu(fyne.NewMainMenu(themeMenu))
+
 	w.SetContent(container.NewBorder(
 		container.NewVBox(toolbar, widget.NewSeparator()),
-		container.NewVBox(widget.NewSeparator(), status),
+		container.NewVBox(widget.NewSeparator(), footer),
 		nil, nil,
 		table,
 	))
