@@ -13,7 +13,10 @@ echo "==> Dipendenze..."
 go mod tidy
 
 echo "==> Manifest -> rsrc.syso..."
-go generate ./...
+# rsrc va compilato ed eseguito per l'host, non per windows: con GOOS=windows
+# "go generate" produrrebbe rsrc.exe, non eseguibile in cross-compilazione.
+GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
+  go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest ec2manager.manifest -o rsrc.syso
 
 echo "==> Verifiche..."
 go vet ./...
