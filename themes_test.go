@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 )
 
@@ -57,6 +58,7 @@ func TestThemeByName(t *testing.T) {
 }
 
 func TestAppThemeColors(t *testing.T) {
+	test.NewTempApp(t) // il tema base di Fyne richiede un'app avviata
 	p := themeByName("Nord")
 	th := newAppTheme(p)
 	if th.Color(theme.ColorNameBackground, theme.VariantLight) != p.Background {
