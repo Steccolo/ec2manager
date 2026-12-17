@@ -1,48 +1,48 @@
 # EC2 Manager
 
-GUI Windows nativa (Win32) per avviare, fermare e riavviare istanze EC2.
-Usa **walk**: niente GCC, niente OpenGL, nessuna dipendenza esterna a runtime.
-
----
-
-## Prerequisiti
-
-- [Go >= 1.26](https://go.dev/dl/) (basta l'installer standard; lo richiede `golang.org/x/sys`)
+GUI multipiattaforma (Windows, Linux, macOS) per avviare, fermare e riavviare istanze EC2,
+basata su [Fyne](https://fyne.io).
 
 ---
 
 ## Build
 
-Apri un terminale (cmd o PowerShell) nella cartella del progetto:
-
-```
-go mod tidy
-go generate ./...
-go build -trimpath -ldflags="-s -w -H windowsgui" -o ec2manager.exe .
-```
-
-- `go generate` compila `ec2manager.manifest` in `rsrc.syso`, che `go build` include
-  nell'eseguibile. **Non saltarlo**: walk richiede Common Controls v6 e senza manifest
-  l'applicazione non si avvia.
-  In alternativa puoi copiare il manifest accanto all'eseguibile come `ec2manager.exe.manifest`.
-- `-H windowsgui` evita che si apra una finestra console dietro la GUI.
-
-Da Git Bash (o da Linux/macOS, in cross-compilazione) puoi usare lo script, che esegue anche `go vet` e i test:
+Fyne usa OpenGL tramite CGO, quindi serve un compilatore C. Il modo più semplice è Docker:
 
 ```
 ./build.sh
 ```
 
-Per lanciare solo i test: `go test ./...`
+Costruisce un'immagine con Go, gcc, le librerie X11/Wayland/OpenGL e MinGW (`build.Dockerfile`),
+esegue `go vet` e i test e produce in `dist/`:
+
+- `ec2manager-linux-amd64`
+- `ec2manager-windows-amd64.exe`
+
+Sul sistema serve solo Docker. La prima build richiede diversi minuti; le successive usano la
+cache nel volume Docker `ec2manager-gocache`.
+
+### Build nativa
+
+```
+./build.sh --native
+```
+
+Compila per il sistema corrente con il compilatore C locale:
+
+- **Linux (Debian/Ubuntu):** `sudo apt install gcc pkg-config libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev`
+- **Windows:** Go e un gcc MinGW-w64 (es. MSYS2), da Git Bash.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`). macOS non si può
+  cross-compilare da Linux/Windows: va compilato su un Mac.
 
 ---
 
 ## Utilizzo
 
 1. Configura le credenziali con `aws configure` o `aws configure sso`. Vengono letti i profili
-   di `%USERPROFILE%\.aws\credentials` e `%USERPROFILE%\.aws\config`, oppure dei file indicati da
-   `AWS_SHARED_CREDENTIALS_FILE` e `AWS_CONFIG_FILE`.
-2. Lancia `ec2manager.exe`.
+   di `~/.aws/credentials` e `~/.aws/config` (su Windows `%USERPROFILE%\.aws\...`), oppure dei
+   file indicati da `AWS_SHARED_CREDENTIALS_FILE` e `AWS_CONFIG_FILE`.
+2. Lancia l'eseguibile per il tuo sistema.
 3. Seleziona il **profilo**. Se il profilo ha una regione configurata, viene preselezionata.
 4. Clicca **Aggiorna**.
 5. Seleziona un'istanza e usa **Avvia / Ferma / Riavvia**.
@@ -52,6 +52,12 @@ da sola finché l'istanza non raggiunge uno stato stabile (massimo 3 minuti).
 Ogni chiamata ad AWS ha un timeout di 30 secondi.
 
 Per i profili SSO esegui prima `aws sso login --profile <nome>`.
+
+### Windows: "Windows ha protetto il PC"
+
+L'eseguibile non è firmato, quindi SmartScreen può bloccarlo se è stato scaricato o copiato da
+un altro computer. Clicca **Ulteriori informazioni → Esegui comunque**, oppure prima di avviarlo:
+tasto destro sul file → **Proprietà** → spunta **Sblocca** → OK.
 
 ---
 

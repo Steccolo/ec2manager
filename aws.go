@@ -114,6 +114,22 @@ func sharedFile(envVar, name string) string {
 	return filepath.Join(home, ".aws", name)
 }
 
+// hasSharedConfig indica se esiste almeno uno dei file di configurazione AWS.
+func hasSharedConfig() bool {
+	for _, f := range []string{
+		sharedFile("AWS_SHARED_CREDENTIALS_FILE", "credentials"),
+		sharedFile("AWS_CONFIG_FILE", "config"),
+	} {
+		if f == "" {
+			continue
+		}
+		if _, err := os.Stat(f); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // loadProfiles legge i profili da ~/.aws/credentials e ~/.aws/config.
 // "default" è sempre il primo, se presente; il risultato non è mai vuoto.
 func loadProfiles() []string {

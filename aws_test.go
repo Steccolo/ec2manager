@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -129,5 +131,20 @@ func TestStates(t *testing.T) {
 	i := Instance{State: "shutting-down"}
 	if i.StateLabel() != "◌ Shutting down" {
 		t.Errorf("label errata: %s", i.StateLabel())
+	}
+}
+
+func TestHasSharedConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	if hasSharedConfig() {
+		t.Fatal("nessun file presente, atteso false")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !hasSharedConfig() {
+		t.Fatal("config presente, atteso true")
 	}
 }

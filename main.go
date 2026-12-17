@@ -1,8 +1,5 @@
-//go:build windows
-
-// Il manifest (Common Controls v6) è obbligatorio per walk: senza, la GUI
-// non parte. "go generate" lo compila in rsrc.syso, che "go build" include.
-//go:generate go run github.com/akavel/rsrc@v0.10.2 -manifest ec2manager.manifest -o rsrc.syso
+// EC2 Manager: GUI multipiattaforma (Windows, Linux, macOS) basata su Fyne
+// per avviare, fermare e riavviare istanze EC2.
 
 package main
 
@@ -11,9 +8,15 @@ import (
 	"fmt"
 	"time"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
-	"github.com/lxn/walk"
-	dcl "github.com/lxn/walk/declarative"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
 const (
@@ -44,17 +47,17 @@ var (
 	}}
 )
 
-// ------------------------------------------------------------------ table model
+// ------------------------------------------------------------------ tabella
 
-type InstanceModel struct {
-	walk.TableModelBase
-	items []Instance
+var columns = []struct {
+	Title string
+	Width float32
+}{
+	{"Nome", 200}, {"ID", 170}, {"Tipo", 100}, {"Stato", 120},
+	{"IP pubblico", 120}, {"IP privato", 120}, {"Avviata", 130},
 }
 
-func (m *InstanceModel) RowCount() int { return len(m.items) }
-
-func (m *InstanceModel) Value(row, col int) interface{} {
-	inst := &m.items[row]
+func cellText(inst *Instance, col int) string {
 	switch col {
 	case 0:
 		return inst.Name
@@ -74,6 +77,19 @@ func (m *InstanceModel) Value(row, col int) interface{} {
 	return ""
 }
 
+func stateImportance(state string) widget.Importance {
+	switch types.InstanceStateName(state) {
+	case types.InstanceStateNameRunning:
+		return widget.SuccessImportance
+	case types.InstanceStateNamePending, types.InstanceStateNameStopping,
+		types.InstanceStateNameShuttingDown:
+		return widget.WarningImportance
+	case types.InstanceStateNameStopped, types.InstanceStateNameTerminated:
+		return widget.LowImportance
+	}
+	return widget.MediumImportance
+}
+
 // ------------------------------------------------------------------ main
 
 func main() {
@@ -86,16 +102,19 @@ func main() {
 	}
 	regions := mergeRegions(awsRegions, profileRegions...)
 
-	defaultRegionIdx := regionIndex(regions, profileRegions[0])
-	if defaultRegionIdx < 0 {
-		defaultRegionIdx = regionIndex(regions, fallbackRegion)
+	defaultRegion := profileRegions[0]
+	if defaultRegion == "" {
+		defaultRegion = fallbackRegion
 	}
 
-	model := &InstanceModel{}
+	a := app.NewWithID("io.github.steccolo.ec2manager")
+	w := a.NewWindow("EC2 Manager")
 
 	// Stato condiviso: va letto e scritto SOLO sul thread della UI
-	// (nei gestori di eventi o dentro mw.Synchronize).
+	// (nei gestori di eventi o dentro fyne.Do).
 	var (
+		items         []Instance
+		selectedID    string
 		activeClient  *ec2.Client // client che ha prodotto i dati in tabella
 		activeProfile string
 		activeRegion  string
@@ -103,32 +122,29 @@ func main() {
 	)
 
 	var (
-		mw         *walk.MainWindow
-		profileCB  *walk.ComboBox
-		regionCB   *walk.ComboBox
-		tableView  *walk.TableView
-		statusBar  *walk.StatusBarItem
-		btnRefresh *walk.PushButton
-		btnStart   *walk.PushButton
-		btnStop    *walk.PushButton
-		btnReboot  *walk.PushButton
+		profileSel *widget.Select
+		regionSel  *widget.Select
+		table      *widget.Table
+		btnRefresh *widget.Button
+		btnStart   *widget.Button
+		btnStop    *widget.Button
+		btnReboot  *widget.Button
 	)
 
-	setStatus := func(s string) {
-		if statusBar != nil {
-			statusBar.SetText(s)
-		}
+	status := widget.NewLabel("Seleziona profilo e regione, poi clicca Aggiorna.")
+	status.Truncation = fyne.TextTruncateEllipsis
+	if !hasSharedConfig() {
+		status.SetText("Nessuna configurazione AWS trovata (~/.aws/credentials o ~/.aws/config): " +
+			"esegui \"aws configure\" o \"aws configure sso\", poi riavvia EC2 Manager.")
+		status.Importance = widget.DangerImportance
 	}
+	setStatus := func(s string) { status.SetText(s) }
 
 	currentInstance := func() *Instance {
-		if tableView == nil {
-			return nil
+		if i := findInstance(items, selectedID); i >= 0 {
+			return &items[i]
 		}
-		idx := tableView.CurrentIndex()
-		if idx < 0 || idx >= len(model.items) {
-			return nil
-		}
-		return &model.items[idx]
+		return nil
 	}
 
 	updateButtons := func() {
@@ -137,26 +153,27 @@ func main() {
 		}
 		inst := currentInstance()
 		usable := inst != nil && activeClient != nil && !refreshing
-		running, stopped := false, false
-		if usable {
-			running = inst.State == "running"
-			stopped = inst.State == "stopped"
+		setEnabled := func(b *widget.Button, on bool) {
+			if on {
+				b.Enable()
+			} else {
+				b.Disable()
+			}
 		}
-		btnStart.SetEnabled(stopped)
-		btnStop.SetEnabled(running)
-		btnReboot.SetEnabled(running)
-		btnRefresh.SetEnabled(!refreshing)
+		setEnabled(btnStart, usable && inst.State == "stopped")
+		setEnabled(btnStop, usable && inst.State == "running")
+		setEnabled(btnReboot, usable && inst.State == "running")
+		setEnabled(btnRefresh, !refreshing)
 	}
 
 	// applyItems mostra i nuovi dati mantenendo selezionata la stessa istanza.
-	applyItems := func(items []Instance) {
-		var selectedID string
-		if inst := currentInstance(); inst != nil {
-			selectedID = inst.ID
+	applyItems := func(list []Instance) {
+		items = list
+		if findInstance(items, selectedID) < 0 {
+			selectedID = ""
+			table.UnselectAll()
 		}
-		model.items = items
-		model.PublishRowsReset()
-		tableView.SetCurrentIndex(findInstance(items, selectedID))
+		table.Refresh()
 		updateButtons()
 	}
 
@@ -164,12 +181,11 @@ func main() {
 		if refreshing {
 			return
 		}
-		pi, ri := profileCB.CurrentIndex(), regionCB.CurrentIndex()
-		if pi < 0 || ri < 0 {
+		profile, region := profileSel.Selected, regionSel.Selected
+		if profile == "" || region == "" {
 			setStatus("Seleziona profilo e regione.")
 			return
 		}
-		profile, region := profiles[pi], regions[ri]
 
 		refreshing = true
 		updateButtons()
@@ -180,12 +196,12 @@ func main() {
 			defer cancel()
 
 			client, err := newEC2Client(ctx, profile, region)
-			var items []Instance
+			var list []Instance
 			if err == nil {
-				items, err = fetchInstances(ctx, client)
+				list, err = fetchInstances(ctx, client)
 			}
 
-			mw.Synchronize(func() {
+			fyne.Do(func() {
 				refreshing = false
 				if err != nil {
 					// Svuota la tabella: i dati vecchi apparterrebbero
@@ -196,9 +212,9 @@ func main() {
 					return
 				}
 				activeClient, activeProfile, activeRegion = client, profile, region
-				applyItems(items)
+				applyItems(list)
 				setStatus(fmt.Sprintf("%d istanze — %s @ %s — %s",
-					len(items), profile, region, time.Now().Format("15:04:05")))
+					len(list), profile, region, time.Now().Format("15:04:05")))
 			})
 		}()
 	}
@@ -211,32 +227,32 @@ func main() {
 			time.Sleep(pollInterval)
 
 			ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
-			items, err := fetchInstances(ctx, client)
+			list, err := fetchInstances(ctx, client)
 			cancel()
 			if err != nil {
-				mw.Synchronize(func() { setStatus("Errore durante l'aggiornamento: " + err.Error()) })
+				fyne.Do(func() { setStatus("Errore durante l'aggiornamento: " + err.Error()) })
 				return
 			}
 
-			idx := findInstance(items, inst.ID)
+			idx := findInstance(list, inst.ID)
 			var final string
 			switch {
 			case idx < 0:
 				final = fmt.Sprintf("%s: istanza %q non più presente.", act.Label, inst.Name)
-			case isStableState(items[idx].State):
-				final = fmt.Sprintf("%s completato: %q è %s.", act.Label, inst.Name, items[idx].StateLabel())
+			case isStableState(list[idx].State):
+				final = fmt.Sprintf("%s completato: %q è %s.", act.Label, inst.Name, list[idx].StateLabel())
 			case time.Now().After(deadline):
 				final = fmt.Sprintf("%s: %q è ancora %s dopo %v, aggiorna più tardi.",
-					act.Label, inst.Name, items[idx].StateLabel(), pollMaxWait)
+					act.Label, inst.Name, list[idx].StateLabel(), pollMaxWait)
 			}
 
-			mw.Synchronize(func() {
+			fyne.Do(func() {
 				// Applica solo se l'utente non è passato ad altro profilo/regione.
 				if activeClient == client && !refreshing {
-					applyItems(items)
+					applyItems(list)
 					if final == "" {
 						setStatus(fmt.Sprintf("%s in corso: %q è %s...",
-							act.Label, inst.Name, items[idx].StateLabel()))
+							act.Label, inst.Name, list[idx].StateLabel()))
 					}
 				}
 				if final != "" {
@@ -255,121 +271,109 @@ func main() {
 		if inst == nil || client == nil || refreshing {
 			return
 		}
-		target := *inst // copia: model.items può cambiare nel frattempo
+		target := *inst // copia: items può cambiare nel frattempo
 		msg := fmt.Sprintf("%s l'istanza %q (%s)?\n\nProfilo: %s\nRegione: %s",
 			act.Label, target.Name, target.ID, activeProfile, activeRegion)
-		if walk.MsgBox(mw, "Conferma", msg, walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
-			return
-		}
-		setStatus(fmt.Sprintf("Invio comando %s per %q...", act.Label, target.Name))
-
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
-			err := act.Run(ctx, client, target.ID)
-			cancel()
-			if err != nil {
-				mw.Synchronize(func() { setStatus(fmt.Sprintf("Errore %s: %v", act.Label, err)) })
+		dialog.ShowConfirm("Conferma", msg, func(ok bool) {
+			if !ok {
 				return
 			}
-			mw.Synchronize(func() {
-				setStatus(fmt.Sprintf("%s inviato per %q, attendo il nuovo stato...", act.Label, target.Name))
-			})
-			pollUntilStable(client, act, target)
-		}()
+			setStatus(fmt.Sprintf("Invio comando %s per %q...", act.Label, target.Name))
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
+				err := act.Run(ctx, client, target.ID)
+				cancel()
+				if err != nil {
+					fyne.Do(func() { setStatus(fmt.Sprintf("Errore %s: %v", act.Label, err)) })
+					return
+				}
+				fyne.Do(func() {
+					setStatus(fmt.Sprintf("%s inviato per %q, attendo il nuovo stato...", act.Label, target.Name))
+				})
+				pollUntilStable(client, act, target)
+			}()
+		}, w)
 	}
+
+	// --- widget
+
+	regionSel = widget.NewSelect(regions, nil)
+	regionSel.SetSelected(defaultRegion)
 
 	// Quando cambia il profilo, preseleziona la sua regione (se configurata).
-	onProfileChanged := func() {
-		if profileCB == nil || regionCB == nil {
-			return
+	profileSel = widget.NewSelect(profiles, func(p string) {
+		for i, name := range profiles {
+			if name == p && profileRegions[i] != "" {
+				regionSel.SetSelected(profileRegions[i])
+			}
 		}
-		pi := profileCB.CurrentIndex()
-		if pi < 0 {
-			return
+	})
+	profileSel.SetSelected(profiles[0])
+
+	btnRefresh = widget.NewButtonWithIcon("Aggiorna", theme.ViewRefreshIcon(), doRefresh)
+	btnRefresh.Importance = widget.HighImportance
+	btnStart = widget.NewButtonWithIcon("Avvia", theme.MediaPlayIcon(), func() { doAction(actStart) })
+	btnStop = widget.NewButtonWithIcon("Ferma", theme.MediaStopIcon(), func() { doAction(actStop) })
+	btnReboot = widget.NewButtonWithIcon("Riavvia", theme.MediaReplayIcon(), func() { doAction(actReboot) })
+
+	table = widget.NewTableWithHeaders(
+		func() (int, int) { return len(items), len(columns) },
+		func() fyne.CanvasObject {
+			l := widget.NewLabel("")
+			l.Truncation = fyne.TextTruncateEllipsis
+			return l
+		},
+		func(id widget.TableCellID, o fyne.CanvasObject) {
+			l := o.(*widget.Label)
+			if id.Row >= len(items) {
+				l.SetText("")
+				return
+			}
+			inst := &items[id.Row]
+			l.Importance = widget.MediumImportance
+			if id.Col == 3 {
+				l.Importance = stateImportance(inst.State)
+			}
+			// Evidenzia tutta la riga selezionata, non solo la cella.
+			l.TextStyle = fyne.TextStyle{Bold: inst.ID == selectedID}
+			l.SetText(cellText(inst, id.Col))
+		},
+	)
+	table.ShowHeaderColumn = false
+	table.CreateHeader = func() fyne.CanvasObject {
+		return widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	}
+	table.UpdateHeader = func(id widget.TableCellID, o fyne.CanvasObject) {
+		if id.Col >= 0 && id.Col < len(columns) {
+			o.(*widget.Label).SetText(columns[id.Col].Title)
 		}
-		if ri := regionIndex(regions, profileRegions[pi]); ri >= 0 {
-			regionCB.SetCurrentIndex(ri)
+	}
+	for i, c := range columns {
+		table.SetColumnWidth(i, c.Width)
+	}
+	table.OnSelected = func(id widget.TableCellID) {
+		if id.Row >= 0 && id.Row < len(items) {
+			selectedID = items[id.Row].ID
+			table.Refresh()
+			updateButtons()
 		}
 	}
 
-	err := dcl.MainWindow{
-		AssignTo: &mw,
-		Title:    "EC2 Manager",
-		MinSize:  dcl.Size{Width: 960, Height: 540},
-		Layout:   dcl.VBox{},
-		Children: []dcl.Widget{
-			// toolbar
-			dcl.Composite{
-				Layout: dcl.HBox{MarginsZero: true},
-				Children: []dcl.Widget{
-					dcl.Label{Text: "Profilo:"},
-					dcl.ComboBox{
-						AssignTo:              &profileCB,
-						Model:                 profiles,
-						CurrentIndex:          0,
-						OnCurrentIndexChanged: onProfileChanged,
-					},
-					dcl.Label{Text: "Regione:"},
-					dcl.ComboBox{
-						AssignTo:     &regionCB,
-						Model:        regions,
-						CurrentIndex: defaultRegionIdx,
-					},
-					dcl.PushButton{
-						AssignTo:  &btnRefresh,
-						Text:      "Aggiorna",
-						OnClicked: doRefresh,
-					},
-					dcl.HSpacer{},
-					dcl.PushButton{
-						AssignTo:  &btnStart,
-						Text:      "▶  Avvia",
-						Enabled:   false,
-						OnClicked: func() { doAction(actStart) },
-					},
-					dcl.PushButton{
-						AssignTo:  &btnStop,
-						Text:      "■  Ferma",
-						Enabled:   false,
-						OnClicked: func() { doAction(actStop) },
-					},
-					dcl.PushButton{
-						AssignTo:  &btnReboot,
-						Text:      "↺  Riavvia",
-						Enabled:   false,
-						OnClicked: func() { doAction(actReboot) },
-					},
-				},
-			},
-			// table
-			dcl.TableView{
-				AssignTo:         &tableView,
-				AlternatingRowBG: true,
-				ColumnsOrderable: true,
-				Columns: []dcl.TableViewColumn{
-					{Title: "Nome", Width: 200},
-					{Title: "ID", Width: 150},
-					{Title: "Tipo", Width: 100},
-					{Title: "Stato", Width: 120},
-					{Title: "IP Pubblico", Width: 120},
-					{Title: "IP Privato", Width: 120},
-					{Title: "Avviata", Width: 120},
-				},
-				Model:                 model,
-				OnCurrentIndexChanged: updateButtons,
-			},
-		},
-		StatusBarItems: []dcl.StatusBarItem{
-			{
-				AssignTo: &statusBar,
-				Text:     "Seleziona profilo e regione, poi clicca Aggiorna.",
-				Width:    800,
-			},
-		},
-	}.Create()
-	if err != nil {
-		walk.MsgBox(nil, "EC2 Manager", "Impossibile creare la finestra: "+err.Error(), walk.MsgBoxIconError)
-		return
-	}
-	mw.Run()
+	toolbar := container.NewHBox(
+		widget.NewLabel("Profilo:"), profileSel,
+		widget.NewLabel("Regione:"), regionSel,
+		btnRefresh,
+		layout.NewSpacer(),
+		btnStart, btnStop, btnReboot,
+	)
+
+	w.SetContent(container.NewBorder(
+		container.NewVBox(toolbar, widget.NewSeparator()),
+		container.NewVBox(widget.NewSeparator(), status),
+		nil, nil,
+		table,
+	))
+	updateButtons()
+	w.Resize(fyne.NewSize(1080, 580))
+	w.ShowAndRun()
 }
