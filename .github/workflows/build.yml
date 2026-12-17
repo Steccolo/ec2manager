@@ -17,9 +17,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
@@ -31,12 +31,24 @@ jobs:
             gcc pkg-config libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev \
             gcc-mingw-w64-x86-64
 
+      # In caso di errore la coda dell'output diventa un'annotazione della run,
+      # leggibile anche senza accesso ai log.
       - name: Vet e test
         env:
           CGO_ENABLED: "1"
         run: |
-          go vet ./...
-          go test -v ./...
+          check() {
+            local title="$1"; shift
+            if ! "$@" > out.log 2>&1; then
+              cat out.log
+              msg="$(tail -c 3500 out.log | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"
+              echo "::error title=${title}::${msg}"
+              exit 1
+            fi
+            cat out.log
+          }
+          check "go vet" go vet ./...
+          check "go test" go test -v ./...
 
       - name: Build Windows
         env:
@@ -51,7 +63,7 @@ jobs:
           CGO_ENABLED: "1"
         run: go build -trimpath -ldflags="-s -w" -o dist/ec2manager-linux-amd64 .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ec2manager
           path: dist/
